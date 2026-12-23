@@ -40,24 +40,32 @@ function formatSize(b) {
 
 function setMsg(text, cls) { $('msg').className = 'msg ' + (cls || ''); $('msg').textContent = text; }
 
-// Carica un file su gofile (anonimo). Dal secondo file in poi usa la stessa cartella.
-function uploadToGofile(file, folder, onProgress) {
+// Carica un file su Litterbox (anonimo, 72 ore). Restituisce il link diretto.
+function uploadFile(file, onProgress) {
   return new Promise((resolve, reject) => {
     const fd = new FormData();
-    if (folder) { fd.append('folderId', folder.id); fd.append('token', folder.token); }
-    fd.append('file', file);
+    fd.append('reqtype', 'fileupload');
+    fd.append('time', '72h');
+    fd.append('fileToUpload', file);
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', 'https://upload.gofile.io/uploadfile');
+    xhr.open('POST', 'https://litterbox.catbox.moe/resources/internals/api.php');
     xhr.upload.onprogress = e => { if (e.lengthComputable) onProgress(Math.round(e.loaded / e.total * 100)); };
     xhr.onload = () => {
-      let r;
-      try { r = JSON.parse(xhr.responseText); } catch { return reject(new Error('risposta non valida')); }
-      if (r.status !== 'ok') return reject(new Error(r.status || 'errore'));
-      resolve(r.data);
+      const t = (xhr.responseText || '').trim();
+      if (xhr.status === 200 && t.startsWith('https://')) resolve(t);
+      else reject(new Error(t.slice(0, 80) || 'errore ' + xhr.status));
     };
     xhr.onerror = () => reject(new Error('errore di rete'));
     xhr.send(fd);
   });
+}
+
+// Costruisce il link alla pagina download (la lista file sta dentro il link)
+function makeLink(items) {
+  const payload = { e: Date.now() + 72 * 3600 * 1000, f: items.map(i => [i.name, i.url.replace('https://litter.catbox.moe/', ''), i.size]) };
+  const b64 = btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(payload))))
+    .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return location.origin + location.pathname.replace(/[^/]*$/, '') + 'd.html#' + b64;
 }
 
 async function sendToDiscord(names, link) {
@@ -90,16 +98,14 @@ async function handleBatch(files) {
   });
 
   setMsg('Carico...');
-  let folder = null, code = null;
   const done = [];
   try {
     for (let i = 0; i < files.length; i++) {
       const st = rows[i];
       st.textContent = '0%';
-      const data = await uploadToGofile(files[i], folder, p => st.textContent = p + '%');
-      if (!folder) { folder = { id: data.parentFolder, token: data.guestToken }; code = data.parentFolderCode; }
+      const url = await uploadFile(files[i], p => st.textContent = p + '%');
       st.className = 'status ok'; st.textContent = '✔';
-      done.push(files[i].name);
+      done.push({ name: files[i].name, url, size: files[i].size });
     }
   } catch (e) {
     rows.forEach(st => { if (!st.classList.contains('ok')) { st.className = 'status err'; st.textContent = 'errore'; } });
@@ -107,12 +113,12 @@ async function handleBatch(files) {
     return;
   }
 
-  const link = 'https://gofile.io/d/' + code;
+  const link = makeLink(done);
   $('link').value = link; $('result').hidden = false;
 
   try {
     if (!WEBHOOK_URL || WEBHOOK_URL.startsWith('INCOLLA')) throw new Error('webhook non configurato');
-    await sendToDiscord(done, link);
+    await sendToDiscord(done.map(d => d.name), link);
     setMsg('Fatto! Link inviato su Discord ✔', 'ok');
   } catch (e) {
     setMsg('File caricati, ma l\'invio su Discord è fallito (' + e.message + '). Usa il link qui sotto.', 'err');
