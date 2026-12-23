@@ -121,7 +121,7 @@ async function handleBatch(files) {
     await sendToDiscord(done.map(d => d.name), link);
     setMsg('Fatto! Link inviato su Discord ✔', 'ok');
   } catch (e) {
-    setMsg('File caricati, ma l\'invio su Discord è fallito (' + e.message + '). Usa il link qui sotto.', 'err');
+    setMsg('');
   }
 }
 
