@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Carica file</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <h1>📤 Carica file</h1>
+  <p class="sub">Trascina i file qui: vengono salvati su GitHub e il link per scaricarli arriva su Discord.</p>
+
+  <div class="card">
+    <details id="settings">
+      <summary>⚙️ Impostazioni (da fare una volta sola)</summary>
+      <div style="margin-top:14px">
+        <label>Repository GitHub (utente/repo)</label>
+        <input type="text" id="repo" placeholder="mionome/file-drop">
+        <label>Token GitHub (permesso "Contents: Read and write" solo su questo repo)</label>
+        <input type="password" id="token" placeholder="github_pat_...">
+        <label>Webhook Discord</label>
+        <input type="password" id="webhook" placeholder="https://discord.com/api/webhooks/...">
+        <button id="saveSettings">Salva</button>
+        <div class="msg" id="settingsMsg"></div>
+        <small>Token e webhook restano solo nel tuo browser (localStorage), non finiscono nel sito.</small>
+      </div>
+    </details>
+  </div>
+
+  <div class="card">
+    <div class="drop" id="drop">Trascina qui i file oppure clicca per sceglierli</div>
+    <input type="file" id="picker" multiple hidden>
+    <ul class="files" id="list"></ul>
+    <div style="margin-top:14px; display:flex; gap:8px">
+      <button id="send" disabled>Carica e manda su Discord</button>
+      <button id="clear" class="secondary" disabled>Svuota</button>
+    </div>
+    <div class="msg" id="msg"></div>
+  </div>
+
+  <div class="card" id="result" hidden>
+    <label>Link inviato su Discord</label>
+    <div class="linkbox">
+      <input type="text" id="link" readonly>
+      <button id="copy" class="secondary">Copia</button>
+    </div>
+  </div>
+</main>
+
+<script src="common.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const cfg = {
+  get repo() { return localStorage.getItem('fd_repo') || detectRepo(); },
+  get token() { return localStorage.getItem('fd_token') || ''; },
+  get webhook() { return localStorage.getItem('fd_webhook') || ''; }
+};
+let queue = [];
+
+$('repo').value = cfg.repo;
+$('token').value = cfg.token;
+$('webhook').value = cfg.webhook;
+if (!cfg.token || !cfg.webhook) $('settings').open = true;
+
+$('saveSettings').onclick = () => {
+  localStorage.setItem('fd_repo', $('repo').value.trim());
+  localStorage.setItem('fd_token', $('token').value.trim());
+  localStorage.setItem('fd_webhook', $('webhook').value.trim());
+  $('settingsMsg').className = 'msg ok';
+  $('settingsMsg').textContent = 'Salvato ✔';
+};
+
+function render() {
+  const ul = $('list');
+  ul.textContent = '';
+  queue.forEach(item => {
+    const li = document.createElement('li');
+    const n = document.createElement('span'); n.className = 'name'; n.textContent = item.file.name;
+    const s = document.createElement('span'); s.className = 'size'; s.textContent = formatSize(item.file.size);
+    const st = document.createElement('span'); st.className = 'status ' + (item.cls || ''); st.textContent = item.status || '';
+    item.el = st;
+    li.append(n, s, st);
+    ul.appendChild(li);
+  });
+  $('send').disabled = $('clear').disabled = queue.length === 0;
+}
+
+function addFiles(files) {
+  for (const f of files) queue.push({ file: f });
+  render();
+}
+
+const drop = $('drop');
+drop.onclick = () => $('picker').click();
+$('picker').onchange = e => { addFiles(e.target.files); e.target.value = ''; };
+['dragenter', 'dragover'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('over'); }));
+['dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('over'); }));
+drop.addEventListener('drop', e => addFiles(e.dataTransfer.files));
+$('clear').onclick = () => { queue = []; render(); $('msg').textContent = ''; };
+
+function toBase64(file) {
+  return new Promise((res, rej) => {
+    const r = new FileReader();
+    r.onload = () => res(r.result.split(',')[1]);
+    r.onerror = () => rej(new Error('Lettura file fallita'));
+    r.readAsDataURL(file);
+  });
+}
+
+function safeName(name) {
+  return name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/^\.+/, '_');
+}
+
+function setMsg(text, cls) { $('msg').className = 'msg ' + (cls || ''); $('msg').textContent = text; }
+
+async function uploadOne(item, batch) {
+  item.el.className = 'status'; item.el.textContent = 'carico...';
+  const name = safeName(item.file.name);
+  const path = ['uploads', batch, name].map(encodeURIComponent).join('/');
+  const content = await toBase64(item.file);
+  const res = await fetch(`https://api.github.com/repos/${cfg.repo}/contents/${path}`, {
+    method: 'PUT',
+    headers: {
+      'Authorization': 'Bearer ' + cfg.token,
+      'Accept': 'application/vnd.github+json',
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({ message: 'Upload ' + name, content })
+  });
+  if (!res.ok) {
+    let detail = '';
+    try { detail = (await res.json()).message; } catch {}
+    throw new Error(`${name}: ${res.status} ${detail}`);
+  }
+  item.el.className = 'status ok'; item.el.textContent = '✔';
+  return name;
+}
+
+$('send').onclick = async () => {
+  if (!cfg.repo || !cfg.token || !cfg.webhook) {
+    $('settings').open = true;
+    setMsg('Compila prima le impostazioni (repo, token, webhook).', 'err');
+    return;
+  }
+  $('send').disabled = $('clear').disabled = true;
+  $('result').hidden = true;
+  setMsg('Carico i file...');
+  const batch = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  const done = [];
+  try {
+    for (const item of queue) done.push(await uploadOne(item, batch));
+  } catch (e) {
+    setMsg('Errore: ' + e.message, 'err');
+    $('send').disabled = $('clear').disabled = false;
+    return;
+  }
+
+  let link = `${siteBase()}d.html?b=${batch}`;
+  if (!detectRepo()) link += '&r=' + encodeURIComponent(cfg.repo);
+
+  try {
+    const list = done.map(n => '• ' + n).join('\n');
+    const res = await fetch(cfg.webhook, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'File Drop',
+        content: `📁 **${done.length} ${done.length === 1 ? 'file' : 'file'}** pronti per il download:\n${list}\n\n🔗 ${link}`
+      })
+    });
+    if (!res.ok) throw new Error('Discord ha risposto ' + res.status);
+  } catch (e) {
+    setMsg('File caricati, ma l\'invio su Discord è fallito: ' + e.message + ' (usa il link qui sotto)', 'err');
+    $('link').value = link; $('result').hidden = false;
+    $('clear').disabled = false;
+    return;
+  }
+
+  setMsg('Fatto! Link inviato su Discord ✔', 'ok');
+  $('link').value = link; $('result').hidden = false;
+  queue = []; $('clear').disabled = true;
+};
+
+$('copy').onclick = () => { $('link').select(); navigator.clipboard.writeText($('link').value); };
+</script>
+</body>
+</html>

@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Download file</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <h1>📥 Download</h1>
+  <p class="sub" id="sub">Carico i file...</p>
+  <div class="card">
+    <ul class="files" id="list"></ul>
+    <div class="msg" id="msg"></div>
+  </div>
+</main>
+
+<script src="common.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const params = new URLSearchParams(location.search);
+const batch = params.get('b') || '';
+const repo = params.get('r') || detectRepo();
+
+function fail(text) { $('sub').textContent = ''; $('msg').className = 'msg err'; $('msg').textContent = text; }
+
+async function downloadFile(file, btn) {
+  const old = btn.textContent;
+  btn.textContent = '...'; btn.disabled = true;
+  try {
+    const res = await fetch(file.download_url);
+    if (!res.ok) throw new Error(res.status);
+    const url = URL.createObjectURL(await res.blob());
+    const a = document.createElement('a');
+    a.href = url; a.download = file.name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  } catch {
+    window.open(file.download_url, '_blank');
+  }
+  btn.textContent = old; btn.disabled = false;
+}
+
+(async () => {
+  if (!/^[a-z0-9]+$/.test(batch) || !/^[\w.-]+\/[\w.-]+$/.test(repo)) {
+    return fail('Link non valido.');
+  }
+  try {
+    const res = await fetch(`https://api.github.com/repos/${repo}/contents/uploads/${batch}`);
+    if (res.status === 404) return fail('Nessun file trovato per questo link.');
+    if (!res.ok) return fail('Errore nel caricamento (' + res.status + ').');
+    const files = (await res.json()).filter(f => f.type === 'file');
+    if (!files.length) return fail('Nessun file trovato per questo link.');
+    $('sub').textContent = files.length === 1 ? '1 file disponibile' : files.length + ' file disponibili';
+    for (const f of files) {
+      const li = document.createElement('li');
+      const n = document.createElement('span'); n.className = 'name'; n.textContent = f.name;
+      const s = document.createElement('span'); s.className = 'size'; s.textContent = formatSize(f.size);
+      const b = document.createElement('button'); b.textContent = 'Download';
+      b.onclick = () => downloadFile(f, b);
+      li.append(n, s, b);
+      $('list').appendChild(li);
+    }
+  } catch (e) {
+    fail('Errore di rete.');
+  }
+})();
+</script>
+</body>
+</html>
