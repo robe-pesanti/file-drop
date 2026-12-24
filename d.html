@@ -30,6 +30,8 @@ function formatSize(b) {
 function fail(t) { $('sub').textContent = ''; $('msg').className = 'msg err'; $('msg').textContent = t; }
 
 async function download(item, btn) {
+  // File su tmpfiles.org: apre la loro pagina con il pulsante di download
+  if (item.host === 't') { window.open('https://tmpfiles.org/' + item.path, '_blank'); return; }
   const url = HOST + item.path;
   // Sotto i 150 MB scarico direttamente col nome originale; oltre apro il link.
   if (item.size > 150 * 1048576) { location.href = url; return; }
@@ -59,8 +61,8 @@ async function download(item, btn) {
   } catch { return fail('Link non valido.'); }
 
   const items = data.f
-    .filter(x => typeof x[1] === 'string' && /^[\w.-]+$/.test(x[1]))
-    .map(x => ({ name: String(x[0]), path: x[1], size: Number(x[2]) || 0 }));
+    .filter(x => typeof x[1] === 'string' && (x[3] === 't' ? /^[\w.-]+\/[^\/?#\s]+$/ : /^[\w.-]+$/).test(x[1]))
+    .map(x => ({ name: String(x[0]), path: x[1], size: Number(x[2]) || 0, host: x[3] === 't' ? 't' : 'l' }));
   if (!items.length) return fail('Link non valido.');
 
   const exp = new Date(data.e);

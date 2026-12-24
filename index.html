@@ -40,29 +40,45 @@ function formatSize(b) {
 
 function setMsg(text, cls) { $('msg').className = 'msg ' + (cls || ''); $('msg').textContent = text; }
 
-// Carica un file su Litterbox (anonimo, 72 ore). Restituisce il link diretto.
-function uploadFile(file, onProgress) {
+// Carica su Litterbox (72 ore, fino a 1 GB). Se rifiuta il tipo di file (es. .exe) usa tmpfiles.org (48 ore, fino a 100 MB).
+function postForm(url, fd, onProgress) {
   return new Promise((resolve, reject) => {
-    const fd = new FormData();
-    fd.append('reqtype', 'fileupload');
-    fd.append('time', '72h');
-    fd.append('fileToUpload', file);
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', 'https://litterbox.catbox.moe/resources/internals/api.php');
+    xhr.open('POST', url);
     xhr.upload.onprogress = e => { if (e.lengthComputable) onProgress(Math.round(e.loaded / e.total * 100)); };
-    xhr.onload = () => {
-      const t = (xhr.responseText || '').trim();
-      if (xhr.status === 200 && t.startsWith('https://')) resolve(t);
-      else reject(new Error(t.slice(0, 80) || 'errore ' + xhr.status));
-    };
+    xhr.onload = () => resolve({ status: xhr.status, text: (xhr.responseText || '').trim() });
     xhr.onerror = () => reject(new Error('errore di rete'));
     xhr.send(fd);
   });
 }
 
+async function uploadFile(file, onProgress) {
+  const fd = new FormData();
+  fd.append('reqtype', 'fileupload');
+  fd.append('time', '72h');
+  fd.append('fileToUpload', file);
+  const r = await postForm('https://litterbox.catbox.moe/resources/internals/api.php', fd, onProgress);
+  if (r.status === 200 && r.text.startsWith('https://litter.catbox.moe/')) {
+    return { host: 'l', path: r.text.replace('https://litter.catbox.moe/', ''), hours: 72 };
+  }
+  if (!/file type/i.test(r.text)) throw new Error(r.text.slice(0, 80) || 'errore ' + r.status);
+
+  // Tipo di file non accettato da Litterbox: secondo servizio
+  if (file.size > 100 * 1048576) throw new Error('questo tipo di file può essere al massimo 100 MB');
+  const fd2 = new FormData();
+  fd2.append('file', file);
+  fd2.append('expire', '172800');
+  const r2 = await postForm('https://tmpfiles.org/api/v1/upload', fd2, onProgress);
+  let j; try { j = JSON.parse(r2.text); } catch { throw new Error('risposta non valida'); }
+  const u = j && j.data && j.data.url;
+  if (!u || !u.startsWith('https://tmpfiles.org/')) throw new Error('upload non riuscito');
+  return { host: 't', path: u.replace('https://tmpfiles.org/', ''), hours: 48 };
+}
+
 // Costruisce il link alla pagina download (la lista file sta dentro il link)
 function makeLink(items) {
-  const payload = { e: Date.now() + 72 * 3600 * 1000, f: items.map(i => [i.name, i.url.replace('https://litter.catbox.moe/', ''), i.size]) };
+  const hours = Math.min(...items.map(i => i.hours));
+  const payload = { e: Date.now() + hours * 3600 * 1000, f: items.map(i => [i.name, i.path, i.size, i.host]) };
   const b64 = btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(payload))))
     .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   return location.origin + location.pathname.replace(/[^/]*$/, '') + 'd.html#' + b64;
@@ -103,9 +119,9 @@ async function handleBatch(files) {
     for (let i = 0; i < files.length; i++) {
       const st = rows[i];
       st.textContent = '0%';
-      const url = await uploadFile(files[i], p => st.textContent = p + '%');
+      const up = await uploadFile(files[i], p => st.textContent = p + '%');
       st.className = 'status ok'; st.textContent = '✔';
-      done.push({ name: files[i].name, url, size: files[i].size });
+      done.push({ name: files[i].name, size: files[i].size, ...up });
     }
   } catch (e) {
     rows.forEach(st => { if (!st.classList.contains('ok')) { st.className = 'status err'; st.textContent = 'errore'; } });
